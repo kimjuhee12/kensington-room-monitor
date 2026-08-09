@@ -5,6 +5,12 @@ on:
     - cron: "*/5 * * * *"
 
   workflow_dispatch:
+    inputs:
+      test_email:
+        description: "Send test email"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,15 +68,75 @@ jobs:
             --assignee "${{ github.repository_owner }}" \
             --body "켄싱턴리조트 설악비치에 예약 가능한 객실이 감지되었습니다.
 
-          **체크인:** 2026-08-15
-          **체크아웃:** 2026-08-16
-          **객실:** 1개
-          **성인:** 2명
+          체크인: 2026-08-15
+          체크아웃: 2026-08-16
+          객실: 1개
+          성인: 2명
 
           예약 페이지:
           ${{ steps.check.outputs.url }}
 
           객실은 다시 마감될 수 있으니 바로 확인하세요."
+
+      - name: Send email alert
+        if: |
+          github.event.inputs.test_email == 'true' ||
+          (
+            steps.check.outputs.available == 'true' &&
+            steps.issue.outputs.count == '0'
+          )
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: |
+          python - <<'PY'
+          import os
+          import smtplib
+          from email.message import EmailMessage
+
+          msg = EmailMessage()
+
+          test_mode = "${{ github.event.inputs.test_email }}" == "true"
+
+          if test_mode:
+              msg["Subject"] = "✅ 켄싱턴 잔여객실 알림 테스트"
+              body = """
+          켄싱턴 설악비치 잔여객실 모니터링 이메일 테스트입니다.
+
+          이메일 알림 설정이 정상적으로 작동하고 있습니다.
+
+          실제 잔여객실이 감지되면
+          이 주소로 즉시 알림을 보내드립니다.
+          """
+          else:
+              msg["Subject"] = "🚨 켄싱턴 설악비치 8/15~8/16 잔여객실 감지"
+              body = """
+          🚨 켄싱턴리조트 설악비치에 예약 가능한 객실이 감지되었습니다.
+
+          체크인: 2026-08-15
+          체크아웃: 2026-08-16
+          성인: 2명
+          객실: 1개
+
+          예약 페이지:
+          https://m.kensington.co.kr/reservation/result_room?search_bran_cd=RKT01&search_stay_start_dt=2026-08-15&search_stay_end_dt=2026-08-16&search_room_cnt=1&search_people_adult_cnt=2&search_people_adult_cnts=2
+
+          객실은 다시 마감될 수 있으니 바로 확인하세요.
+          """
+
+          msg["From"] = os.environ["GMAIL_USER"]
+          msg["To"] = "hui26666@gmail.com"
+          msg.set_content(body)
+
+          with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+              smtp.login(
+                  os.environ["GMAIL_USER"],
+                  os.environ["GMAIL_APP_PASSWORD"],
+              )
+              smtp.send_message(msg)
+
+          print("Email sent successfully")
+          PY
 
       - name: Close old alert when sold out again
         if: steps.check.outputs.available != 'true'
