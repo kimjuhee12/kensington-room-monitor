@@ -26,11 +26,43 @@ URL = (
 )
 
 
+ROOM_KEYWORDS = [
+    "스튜디오",
+    "디럭스",
+    "프리미어",
+    "로얄스위트",
+    "켄싱턴",
+    "키즈",
+    "룸",
+    "객실",
+]
+
+RESERVATION_KEYWORDS = [
+    "예약하기",
+    "예약",
+    "선택",
+]
+
+SOLD_OUT_KEYWORDS = [
+    "예약마감",
+    "예약 마감",
+    "판매마감",
+    "판매 마감",
+    "SOLD OUT",
+    "Sold Out",
+    "마감",
+]
+
+
 def set_output(name, value):
     output_file = os.environ.get("GITHUB_OUTPUT")
     if output_file:
         with open(output_file, "a", encoding="utf-8") as f:
             f.write(f"{name}={value}\n")
+
+
+def normalize(text):
+    return re.sub(r"\s+", " ", text or "").strip()
 
 
 headers = {
@@ -42,6 +74,7 @@ headers = {
     "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8",
     "Referer": "https://m.kensington.co.kr/",
 }
+
 
 try:
     response = requests.get(
@@ -59,110 +92,114 @@ except Exception as e:
 response.encoding = response.apparent_encoding or "utf-8"
 
 soup = BeautifulSoup(response.text, "html.parser")
-text = soup.get_text(" ", strip=True)
 
 print("HTTP:", response.status_code)
 print("Final URL:", response.url)
 print("HTML length:", len(response.text))
-print("Text length:", len(text))
 
 
-# 로그인 화면이나 비정상 페이지 여부
-login_keywords = [
-    "로그인이 필요",
-    "로그인 후",
-]
+candidates = []
 
-if any(keyword in text for keyword in login_keywords):
-    print("[ERROR] 로그인 화면으로 이동한 것으로 보입니다.")
-    sys.exit(1)
+for tag in soup.find_all(["div", "li", "section", "article"]):
+    text = normalize(tag.get_text(" ", strip=True))
 
+    if len(text) < 20 or len(text) > 2500:
+        continue
 
-# 객실이 없을 때 주로 나타날 수 있는 문구
-sold_out_keywords = [
-    "예약 가능한 객실이 없습니다",
-    "예약가능한 객실이 없습니다",
-    "판매 가능한 객실이 없습니다",
-    "잔여 객실이 없습니다",
-    "잔여객실이 없습니다",
-    "객실이 없습니다",
-    "예약 마감",
-    "예약마감",
-    "판매마감",
-    "SOLD OUT",
-    "Sold Out",
-]
+    has_room_name = any(keyword in text for keyword in ROOM_KEYWORDS)
 
+    if not has_room_name:
+        continue
 
-# 실제 예약 선택 과정에서 나타날 가능성이 높은 문구
-available_keywords = [
-    "예약하기",
-    "객실선택",
-    "객실 선택",
-    "상품선택",
-    "상품 선택",
-    "예약 가능",
-    "예약가능",
-    "잔여",
-]
+    price_values = []
 
+    for match in re.findall(r"([\d,]+)\s*원", text):
+        try:
+            value = int(match.replace(",", ""))
+            if value >= 10000:
+                price_values.append(value)
+        except ValueError:
+            pass
 
-sold_out_found = [
-    keyword for keyword in sold_out_keywords
-    if keyword.lower() in text.lower()
-]
+    if not price_values:
+        continue
 
-available_found = [
-    keyword for keyword in available_keywords
-    if keyword.lower() in text.lower()
-]
+    clickable_texts = []
 
+    for clickable in tag.find_all(["a", "button"]):
+        clickable_text = normalize(clickable.get_text(" ", strip=True))
 
-# 가격표시도 보조 신호로 사용
-price_matches = re.findall(
-    r"(?:₩|￦)\s?[\d,]+|[\d,]+\s?원",
-    text
-)
+        if clickable_text:
+            clickable_texts.append(clickable_text)
 
+    has_reservation_action = any(
+        any(keyword in clickable_text for keyword in RESERVATION_KEYWORDS)
+        for clickable_text in clickable_texts
+    )
 
-print("Sold-out keywords:", sold_out_found)
-print("Available keywords:", available_found)
-print("Prices found:", price_matches[:20])
+    if not has_reservation_action:
+        continue
+
+    is_sold_out = any(
+        keyword.lower() in text.lower()
+        for keyword in SOLD_OUT_KEYWORDS
+    )
+
+    if is_sold_out:
+        continue
+
+    candidates.append(
+        {
+            "text": text[:500],
+            "prices": sorted(set(price_values)),
+            "buttons": clickable_texts[:10],
+        }
+    )
 
 
-# 명시적인 마감 문구가 있으면 우선 마감으로 판단
-if sold_out_found and not (
-    "예약하기" in available_found
-    or "예약 가능" in available_found
-    or "예약가능" in available_found
-):
-    available = False
+unique_candidates = []
 
-# 예약 버튼/가능 문구 + 가격이 같이 잡히면 가능성이 높다고 판단
-elif available_found and price_matches:
-    available = True
+seen = set()
 
-# '예약하기'가 직접 노출된 경우
-elif "예약하기" in text and not sold_out_found:
-    available = True
+for candidate in candidates:
+    key = candidate["text"]
 
-else:
-    available = False
+    if key in seen:
+        continue
+
+    seen.add(key)
+    unique_candidates.append(candidate)
+
+
+available = len(unique_candidates) > 0
+
+
+print("")
+print("Detected room candidates:", len(unique_candidates))
+
+for index, candidate in enumerate(unique_candidates[:10], start=1):
+    print("")
+    print(f"[ROOM {index}]")
+    print("Prices:", candidate["prices"])
+    print("Buttons:", candidate["buttons"])
+    print("Text:", candidate["text"])
 
 
 set_output("available", "true" if available else "false")
 set_output("url", URL)
+set_output("room_count", str(len(unique_candidates)))
 
 
 if available:
     print("")
     print("========================================")
-    print("🚨 잔여객실 가능성 감지!")
+    print("🚨 실제 예약 가능 객실 후보 감지")
     print("켄싱턴리조트 설악비치")
     print("2026-08-15 ~ 2026-08-16")
     print("성인 2명 / 객실 1개")
+    print("감지 객실 수:", len(unique_candidates))
     print(URL)
     print("========================================")
 else:
     print("")
-    print("현재 예약 가능한 객실을 확인하지 못했습니다.")
+    print("현재 실제 예약 가능한 객실 영역을 확인하지 못했습니다.")
