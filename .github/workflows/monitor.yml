@@ -1,0 +1,90 @@
+name: Kensington Seorak Beach Room Monitor
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-room:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests beautifulsoup4
+
+      - name: Check Kensington room availability
+        id: check
+        run: python scripts/check_rooms.py
+
+      - name: Show result
+        run: |
+          echo "Available = ${{ steps.check.outputs.available }}"
+
+      - name: Check existing alert issue
+        if: steps.check.outputs.available == 'true'
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          COUNT=$(gh issue list \
+            --state open \
+            --search '"[객실알림] 켄싱턴 설악비치 8/15~8/16"' \
+            --json number \
+            --jq 'length')
+
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+
+      - name: Create room availability alert
+        if: |
+          steps.check.outputs.available == 'true' &&
+          steps.issue.outputs.count == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create \
+            --title "[객실알림] 켄싱턴 설악비치 8/15~8/16 잔여객실 감지 🚨" \
+            --assignee "${{ github.repository_owner }}" \
+            --body "켄싱턴리조트 설악비치에 예약 가능한 객실이 감지되었습니다.
+
+          **체크인:** 2026-08-15
+          **체크아웃:** 2026-08-16
+          **객실:** 1개
+          **성인:** 2명
+
+          예약 페이지:
+          ${{ steps.check.outputs.url }}
+
+          객실은 다시 마감될 수 있으니 바로 확인하세요."
+
+      - name: Close old alert when sold out again
+        if: steps.check.outputs.available != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue list \
+            --state open \
+            --search '"[객실알림] 켄싱턴 설악비치 8/15~8/16"' \
+            --json number \
+            --jq '.[].number' |
+          while read ISSUE; do
+            if [ -n "$ISSUE" ]; then
+              gh issue close "$ISSUE" \
+                --comment "현재 조회에서는 다시 예약 가능한 객실이 확인되지 않아 알림을 종료합니다."
+            fi
+          done
