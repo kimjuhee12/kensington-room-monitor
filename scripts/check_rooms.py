@@ -19,10 +19,6 @@ URL = (
     "&search_people_infant_cnts=0"
     "&search_code_type="
     "&search_code="
-    "&search_bran_nm=%EC%BC%84%EC%8B%B1%ED%84%B4%EB%A6%AC%EC%A1%B0%ED%8A%B8+%EC%84%A4%EC%95%85%EB%B9%84%EC%B9%98"
-    "&ros_arr_ap_seq="
-    "&ros_dep_ap_seq="
-    "&sel_first=16DMV"
 )
 
 
@@ -50,12 +46,12 @@ SOLD_OUT_KEYWORDS = [
     "판매 마감",
     "SOLD OUT",
     "Sold Out",
-    "마감",
 ]
 
 
 def set_output(name, value):
     output_file = os.environ.get("GITHUB_OUTPUT")
+
     if output_file:
         with open(output_file, "a", encoding="utf-8") as f:
             f.write(f"{name}={value}\n")
@@ -84,6 +80,7 @@ try:
         allow_redirects=True,
     )
     response.raise_for_status()
+
 except Exception as e:
     print(f"[ERROR] 페이지 조회 실패: {e}")
     sys.exit(1)
@@ -92,23 +89,27 @@ except Exception as e:
 response.encoding = response.apparent_encoding or "utf-8"
 
 soup = BeautifulSoup(response.text, "html.parser")
+page_text = normalize(soup.get_text(" ", strip=True))
 
 print("HTTP:", response.status_code)
 print("Final URL:", response.url)
 print("HTML length:", len(response.text))
 
 
-candidates = []
+# ==========================================================
+# 1. 설악비치 자체 객실 탐지
+# ==========================================================
+
+room_candidates = []
 
 for tag in soup.find_all(["div", "li", "section", "article"]):
+
     text = normalize(tag.get_text(" ", strip=True))
 
     if len(text) < 20 or len(text) > 2500:
         continue
 
-    has_room_name = any(keyword in text for keyword in ROOM_KEYWORDS)
-
-    if not has_room_name:
+    if not any(keyword in text for keyword in ROOM_KEYWORDS):
         continue
 
     price_values = []
@@ -116,8 +117,10 @@ for tag in soup.find_all(["div", "li", "section", "article"]):
     for match in re.findall(r"([\d,]+)\s*원", text):
         try:
             value = int(match.replace(",", ""))
+
             if value >= 10000:
                 price_values.append(value)
+
         except ValueError:
             pass
 
@@ -127,13 +130,19 @@ for tag in soup.find_all(["div", "li", "section", "article"]):
     clickable_texts = []
 
     for clickable in tag.find_all(["a", "button"]):
-        clickable_text = normalize(clickable.get_text(" ", strip=True))
+
+        clickable_text = normalize(
+            clickable.get_text(" ", strip=True)
+        )
 
         if clickable_text:
             clickable_texts.append(clickable_text)
 
     has_reservation_action = any(
-        any(keyword in clickable_text for keyword in RESERVATION_KEYWORDS)
+        any(
+            keyword in clickable_text
+            for keyword in RESERVATION_KEYWORDS
+        )
         for clickable_text in clickable_texts
     )
 
@@ -148,7 +157,7 @@ for tag in soup.find_all(["div", "li", "section", "article"]):
     if is_sold_out:
         continue
 
-    candidates.append(
+    room_candidates.append(
         {
             "text": text[:500],
             "prices": sorted(set(price_values)),
@@ -157,49 +166,162 @@ for tag in soup.find_all(["div", "li", "section", "article"]):
     )
 
 
-unique_candidates = []
+unique_rooms = []
+seen_rooms = set()
 
-seen = set()
+for candidate in room_candidates:
 
-for candidate in candidates:
     key = candidate["text"]
 
-    if key in seen:
+    if key in seen_rooms:
         continue
 
-    seen.add(key)
-    unique_candidates.append(candidate)
+    seen_rooms.add(key)
+    unique_rooms.append(candidate)
 
 
-available = len(unique_candidates) > 0
+primary_available = len(unique_rooms) > 0
+
+
+# ==========================================================
+# 2. 예약 가능한 근처 지점 탐지
+# ==========================================================
+
+nearby_available = (
+    "예약가능한 근처 지점" in page_text
+    or "예약 가능한 근처 지점" in page_text
+)
+
+
+nearby_candidates = []
+
+
+# 예:
+# 켄싱턴리조트 설악밸리 약 9km
+# 켄싱턴호텔 평창 약 106km
+
+nearby_pattern = re.compile(
+    r"(켄싱턴(?:리조트|호텔)\s*[가-힣A-Za-z0-9]+)"
+    r".{0,40}?"
+    r"약\s*(\d+)\s*km"
+)
+
+
+for name, distance in nearby_pattern.findall(page_text):
+
+    name = normalize(name)
+
+    if "설악비치" in name:
+        continue
+
+    nearby_candidates.append(
+        {
+            "name": name,
+            "distance": int(distance),
+        }
+    )
+
+
+unique_nearby = []
+seen_nearby = set()
+
+for item in nearby_candidates:
+
+    key = (item["name"], item["distance"])
+
+    if key in seen_nearby:
+        continue
+
+    seen_nearby.add(key)
+    unique_nearby.append(item)
+
+
+unique_nearby.sort(
+    key=lambda x: x["distance"]
+)
+
+
+nearby_names = ", ".join(
+    f'{item["name"]} 약 {item["distance"]}km'
+    for item in unique_nearby[:10]
+)
+
+
+# 근처 지점 문구는 있는데 이름 추출이 실패해도
+# 알림 자체는 발생시키기
+if nearby_available and not nearby_names:
+    nearby_names = "예약 가능한 근처 켄싱턴 지점 있음"
+
+
+# ==========================================================
+# 최종 상태
+# ==========================================================
+
+if primary_available:
+    alert_type = "primary"
+    available = True
+
+elif nearby_available:
+    alert_type = "nearby"
+    available = True
+
+else:
+    alert_type = "none"
+    available = False
+
+
+set_output(
+    "available",
+    "true" if available else "false"
+)
+
+set_output(
+    "primary_available",
+    "true" if primary_available else "false"
+)
+
+set_output(
+    "nearby_available",
+    "true" if nearby_available else "false"
+)
+
+set_output(
+    "alert_type",
+    alert_type
+)
+
+set_output(
+    "nearby_names",
+    nearby_names
+)
+
+set_output(
+    "url",
+    URL
+)
 
 
 print("")
-print("Detected room candidates:", len(unique_candidates))
+print("========================================")
+print("설악비치 자체 객실:", primary_available)
+print("근처 예약 가능 지점:", nearby_available)
+print("Alert type:", alert_type)
+print("설악비치 후보 수:", len(unique_rooms))
+print("근처 지점:", nearby_names or "없음")
+print("========================================")
 
-for index, candidate in enumerate(unique_candidates[:10], start=1):
+
+if primary_available:
+
     print("")
-    print(f"[ROOM {index}]")
-    print("Prices:", candidate["prices"])
-    print("Buttons:", candidate["buttons"])
-    print("Text:", candidate["text"])
+    print("🚨 설악비치 자체 객실이 감지되었습니다.")
 
+elif nearby_available:
 
-set_output("available", "true" if available else "false")
-set_output("url", URL)
-set_output("room_count", str(len(unique_candidates)))
-
-
-if available:
     print("")
-    print("========================================")
-    print("🚨 실제 예약 가능 객실 후보 감지")
-    print("켄싱턴리조트 설악비치")
-    print("2026-08-15 ~ 2026-08-16")
-    print("성인 2명 / 객실 1개")
-    print("감지 객실 수:", len(unique_candidates))
-    print(URL)
-    print("========================================")
+    print("🟡 설악비치는 없지만 근처 지점 객실이 감지되었습니다.")
+
 else:
+
     print("")
-    print("현재 실제 예약 가능한 객실 영역을 확인하지 못했습니다.")
+    print("현재 설악비치 및 예약 가능한 근처 지점이 없습니다.")
